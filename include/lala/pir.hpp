@@ -154,7 +154,6 @@ private:
    *  Set to false when loading a pre-ordered TCN to preserve file order. */
   bool sort_bytecodes;
 
-
 public:
   template <class Alloc, class SubType>
   struct interpreted_type {

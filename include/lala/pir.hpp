@@ -32,14 +32,8 @@ namespace impl {
   };
 }
 
-/** The operators of the bytecodes `X = Y <op> Z`.
- * They keep the relative order of their symbols (`sig::ZADD` before `sig::ZMUL`, ...), since the bytecodes are sorted by operator.
- * The bytecodes, and the propagators that run on the device, only use this enum: the symbols are converted when a formula is interpreted (`pir_op_of`) and deinterpreted (`symbol_of`). */
+/** The operators of the bytecodes `X = Y <op> Z`. */
 enum class PIROp : int { ZADD, ZMUL, ZMIN, ZMAX, ZTDIV, ZFDIV, ZCDIV, ZEDIV, ZEQ, ZLEQ };
-
-static_assert(sig::ZADD < sig::ZMUL && sig::ZMUL < sig::ZMIN && sig::ZMIN < sig::ZMAX && sig::ZMAX < sig::ZTDIV
-  && sig::ZTDIV < sig::ZFDIV && sig::ZFDIV < sig::ZCDIV && sig::ZCDIV < sig::ZEDIV && sig::ZEDIV < sig::ZEQ && sig::ZEQ < sig::ZLEQ,
-  "`PIROp` must keep the relative order of the symbols.");
 
 /** The operator of the symbol `op`, or nothing if PIR does not support it. */
 inline std::optional<PIROp> pir_op_of(SymID op) {

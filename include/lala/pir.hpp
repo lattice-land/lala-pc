@@ -3,6 +3,7 @@
 #ifndef LALA_PC_PIR_HPP
 #define LALA_PC_PIR_HPP
 
+#include <optional>
 #include "battery/vector.hpp"
 #include "battery/unique_ptr.hpp"
 #include "battery/shared_ptr.hpp"
@@ -31,9 +32,53 @@ namespace impl {
   };
 }
 
+/** The operators of the bytecodes `X = Y <op> Z`.
+ * They keep the relative order of their symbols (`sig::ZADD` before `sig::ZMUL`, ...), since the bytecodes are sorted by operator.
+ * The bytecodes, and the propagators that run on the device, only use this enum: the symbols are converted when a formula is interpreted (`pir_op_of`) and deinterpreted (`symbol_of`). */
+enum class PIROp : int { ZADD, ZMUL, ZMIN, ZMAX, ZTDIV, ZFDIV, ZCDIV, ZEDIV, ZEQ, ZLEQ };
+
+static_assert(sig::ZADD < sig::ZMUL && sig::ZMUL < sig::ZMIN && sig::ZMIN < sig::ZMAX && sig::ZMAX < sig::ZTDIV
+  && sig::ZTDIV < sig::ZFDIV && sig::ZFDIV < sig::ZCDIV && sig::ZCDIV < sig::ZEDIV && sig::ZEDIV < sig::ZEQ && sig::ZEQ < sig::ZLEQ,
+  "`PIROp` must keep the relative order of the symbols.");
+
+/** The operator of the symbol `op`, or nothing if PIR does not support it. */
+inline std::optional<PIROp> pir_op_of(SymID op) {
+  switch(op) {
+    case sig::ZADD: return PIROp::ZADD;
+    case sig::ZMUL: return PIROp::ZMUL;
+    case sig::ZMIN: return PIROp::ZMIN;
+    case sig::ZMAX: return PIROp::ZMAX;
+    case sig::ZTDIV: return PIROp::ZTDIV;
+    case sig::ZFDIV: return PIROp::ZFDIV;
+    case sig::ZCDIV: return PIROp::ZCDIV;
+    case sig::ZEDIV: return PIROp::ZEDIV;
+    case sig::ZEQ: return PIROp::ZEQ;
+    case sig::ZLEQ: return PIROp::ZLEQ;
+    default: return {};
+  }
+}
+
+/** The symbol of the operator `op`. */
+inline SymID symbol_of(PIROp op) {
+  switch(op) {
+    case PIROp::ZADD: return sig::ZADD;
+    case PIROp::ZMUL: return sig::ZMUL;
+    case PIROp::ZMIN: return sig::ZMIN;
+    case PIROp::ZMAX: return sig::ZMAX;
+    case PIROp::ZTDIV: return sig::ZTDIV;
+    case PIROp::ZFDIV: return sig::ZFDIV;
+    case PIROp::ZCDIV: return sig::ZCDIV;
+    case PIROp::ZEDIV: return sig::ZEDIV;
+    case PIROp::ZEQ: return sig::ZEQ;
+    case PIROp::ZLEQ: return sig::ZLEQ;
+  }
+  assert(false);
+  return sig::ZEQ;
+}
+
 /** This represents the constraints `X = Y [op] Z`, where `x`, `y` and `z` are the indices of the variables `X`, `Y` and `Z` in the sub-domain. */
 struct bytecode_type {
-  Sig op;
+  PIROp op;
   int x;
   int y;
   int z;
@@ -98,7 +143,7 @@ private:
   const basic_universe_type ZERO;
   const basic_universe_type ONE;
 
-  static_assert(sizeof(int) == sizeof(Sig), "The size of Sig must be equal to the size of an int.");
+  static_assert(sizeof(int) == sizeof(PIROp), "The size of PIROp must be equal to the size of an int.");
 
   using bytecodes_ptr = battery::root_ptr<battery::vector<bytecode_type, allocator_type>, allocator_type>;
 
@@ -108,7 +153,6 @@ private:
   /** When false, skip the operator-based sort in deduce(tell_type).
    *  Set to false when loading a pre-ordered TCN to preserve file order. */
   bool sort_bytecodes;
-
 
 public:
   template <class Alloc, class SubType>
@@ -232,7 +276,7 @@ public:
       bytecodes->reserve(bytecodes->size() + t.bytecodes.size());
       for(int i = 0; i < t.bytecodes.size(); ++i) {
         bytecodes->push_back(t.bytecodes[i]);
-        if(t.bytecodes[i].op == ZEQ || t.bytecodes[i].op == ZLEQ) {
+        if(t.bytecodes[i].op == PIROp::ZEQ || t.bytecodes[i].op == PIROp::ZLEQ) {
           sub->embed(t.bytecodes[i].x, basic_universe_type(0,1));
         }
       }
@@ -298,18 +342,18 @@ public:
 private:
   /** Deduce the constraint `x = y <op> z` by running lala-interval's propagator for `<op>`.
    * The propagators are bidirectional: they narrow all three intervals. */
-  CUDA INLINE static void propagate(Sig op, Itv& r1, Itv& r2, Itv& r3) {
+  CUDA INLINE static void propagate(PIROp op, Itv& r1, Itv& r2, Itv& r3) {
     switch(op) {
-      case ZEQ:  tell::zreq(r1, r2, r3); break;
-      case ZLEQ: tell::zrleq(r1, r2, r3); break;
-      case ZADD: tell::zadd(r1, r2, r3); break;
-      case ZMUL: tell::zmul(r1, r2, r3); break;
-      case ZMIN: tell::zmin(r1, r2, r3); break;
-      case ZMAX: tell::zmax(r1, r2, r3); break;
-      case ZTDIV: tell::ztdiv(r1, r2, r3); break;
-      case ZCDIV: tell::zcdiv(r1, r2, r3); break;
-      case ZFDIV: tell::zfdiv(r1, r2, r3); break;
-      case ZEDIV: tell::zediv(r1, r2, r3); break;
+      case PIROp::ZEQ:  tell::zreq(r1, r2, r3); break;
+      case PIROp::ZLEQ: tell::zrleq(r1, r2, r3); break;
+      case PIROp::ZADD: tell::zadd(r1, r2, r3); break;
+      case PIROp::ZMUL: tell::zmul(r1, r2, r3); break;
+      case PIROp::ZMIN: tell::zmin(r1, r2, r3); break;
+      case PIROp::ZMAX: tell::zmax(r1, r2, r3); break;
+      case PIROp::ZTDIV: tell::ztdiv(r1, r2, r3); break;
+      case PIROp::ZCDIV: tell::zcdiv(r1, r2, r3); break;
+      case PIROp::ZFDIV: tell::zfdiv(r1, r2, r3); break;
+      case PIROp::ZEDIV: tell::zediv(r1, r2, r3); break;
       default: assert(false);
     }
   }
@@ -320,16 +364,16 @@ public:
     Itv r2((*sub)[bytecode.y]);
     Itv r3((*sub)[bytecode.z]);
     switch(bytecode.op) {
-      case ZEQ:  return ask::zreq(r1, r2, r3);
-      case ZLEQ: return ask::zrleq(r1, r2, r3);
-      case ZADD: return ask::zadd(r1, r2, r3);
-      case ZMUL: return ask::zmul(r1, r2, r3);
-      case ZMIN: return ask::zmin(r1, r2, r3);
-      case ZMAX: return ask::zmax(r1, r2, r3);
-      case ZTDIV: return ask::ztdiv(r1, r2, r3);
-      case ZCDIV: return ask::zcdiv(r1, r2, r3);
-      case ZFDIV: return ask::zfdiv(r1, r2, r3);
-      case ZEDIV: return ask::zediv(r1, r2, r3);
+      case PIROp::ZEQ:  return ask::zreq(r1, r2, r3);
+      case PIROp::ZLEQ: return ask::zrleq(r1, r2, r3);
+      case PIROp::ZADD: return ask::zadd(r1, r2, r3);
+      case PIROp::ZMUL: return ask::zmul(r1, r2, r3);
+      case PIROp::ZMIN: return ask::zmin(r1, r2, r3);
+      case PIROp::ZMAX: return ask::zmax(r1, r2, r3);
+      case PIROp::ZTDIV: return ask::ztdiv(r1, r2, r3);
+      case PIROp::ZCDIV: return ask::zcdiv(r1, r2, r3);
+      case PIROp::ZFDIV: return ask::zfdiv(r1, r2, r3);
+      case PIROp::ZEDIV: return ask::zediv(r1, r2, r3);
       default: assert(false); return false;
     }
   }

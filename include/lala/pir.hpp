@@ -36,14 +36,14 @@ CUDA inline constexpr const char* name_of_pir_lang(PIRLang lang) {
   return "unknown";
 }
 
-template <class A, class Alloc, PIRLang L> class PIR;
+template <class A, class Alloc, PIRLang PL> class PIR;
 namespace impl {
   template <class>
   struct is_pir_like {
     static constexpr bool value = false;
   };
-  template<class A, class Alloc, PIRLang L>
-  struct is_pir_like<PIR<A, Alloc, L>> {
+  template<class A, class Alloc, PIRLang PL>
+  struct is_pir_like<PIR<A, Alloc, PL>> {
     static constexpr bool value = true;
   };
 }
@@ -106,9 +106,9 @@ static_assert(sizeof(bytecode_type) == 4 * sizeof(int), "`PIR::load_deduce` load
     We also expect a `tell(x, u, has_changed)` function to join the abstract universe `u` in the domain of the variable `x`.
     An example of abstract domain satisfying these requirements is `VStore<Interval<ZInc>>`.
 
-    The operators supported are given by the language `L` (see `PIRLang`).
-    A PIR can be copied into a PIR with a smaller language `L2` if `smallest_language() <= L2`: this must be checked by the caller, because the propagators outside of `L2` would be ignored. */
-template <class A, class Allocator = typename A::allocator_type, PIRLang L = PIRLang::FULL>
+    The operators supported are given by the language `PL` (see `PIRLang`).
+    A PIR can be copied into a PIR with a smaller language `PL2` if `smallest_language() <= PL2`: this must be checked by the caller, because the propagators outside of `PL2` would be ignored. */
+template <class A, class Allocator = typename A::allocator_type, PIRLang PL = PIRLang::FULL>
 class PIR {
 public:
   using sub_type = A;
@@ -116,9 +116,9 @@ public:
   using basic_universe_type = typename universe_type::basic_type;
   using allocator_type = Allocator;
   using sub_allocator_type = typename A::allocator_type;
-  using this_type = PIR<sub_type, allocator_type, L>;
+  using this_type = PIR<sub_type, allocator_type, PL>;
 
-  constexpr static const PIRLang language = L;
+  constexpr static const PIRLang language = PL;
 
   template <class Alloc>
   struct snapshot_type
@@ -148,7 +148,7 @@ public:
 
   constexpr static const char* name = "PIR";
 
-  template <class A2, class Alloc2, PIRLang L2>
+  template <class A2, class Alloc2, PIRLang PL2>
   friend class PIR;
 
   using bytecodes_type = battery::vector<bytecode_type, allocator_type>;
@@ -234,10 +234,10 @@ public:
   /** `true` if the operator `op` belongs to the language of this PIR. */
   CUDA static constexpr bool supports(PIROp op) {
     switch(op) {
-      case PIROp::ZTDIV: return L != PIRLang::NODIV_NOMOD;
+      case PIROp::ZTDIV: return PL != PIRLang::NODIV_NOMOD;
       case PIROp::ZFDIV:
       case PIROp::ZCDIV:
-      case PIROp::ZEDIV: return L == PIRLang::FULL;
+      case PIROp::ZEDIV: return PL == PIRLang::FULL;
       default: return true;
     }
   }
@@ -274,8 +274,8 @@ private:
 
   // When activated (`deps.is_shared_copy()`), we avoid copying the propagators and share them with the ones of the root `other`.
   // This allows to save up memory and to avoid contention on L2 cache among blocks.
-  template<class A2, class Alloc2, PIRLang L2, class... Allocators>
-  CUDA static bytecodes_ptr init_bytecodes(const PIR<A2, Alloc2, L2>& other, AbstractDeps<Allocators...>& deps) {
+  template<class A2, class Alloc2, PIRLang PL2, class... Allocators>
+  CUDA static bytecodes_ptr init_bytecodes(const PIR<A2, Alloc2, PL2>& other, AbstractDeps<Allocators...>& deps) {
     auto alloc = deps.template get_allocator<allocator_type>();
     if constexpr(std::is_same_v<allocator_type, Alloc2>) {
       if(deps.is_shared_copy()) {
@@ -288,8 +288,8 @@ private:
   }
 
 public:
-  template<class A2, class Alloc2, PIRLang L2, class... Allocators>
-  CUDA PIR(const PIR<A2, Alloc2, L2>& other, AbstractDeps<Allocators...>& deps)
+  template<class A2, class Alloc2, PIRLang PL2, class... Allocators>
+  CUDA PIR(const PIR<A2, Alloc2, PL2>& other, AbstractDeps<Allocators...>& deps)
    : sub(deps.template clone<A>(other.sub))
    , ZERO(other.ZERO)
    , ONE(other.ONE)
@@ -412,16 +412,16 @@ private:
       case PIROp::ZMIN: tell::zmin(r1, r2, r3); break;
       case PIROp::ZMAX: tell::zmax(r1, r2, r3); break;
       case PIROp::ZTDIV: {
-        if constexpr(L == PIRLang::FULL) { tell::ztdiv(r1, r2, r3); }
-        else if constexpr(L == PIRLang::CP) {
+        if constexpr(PL == PIRLang::FULL) { tell::ztdiv(r1, r2, r3); }
+        else if constexpr(PL == PIRLang::CP) {
           // `ztdiv_zpos` expects non-empty intervals, and removes the non-positive values of `r3`.
           if(!r1.is_bot() && !r2.is_bot() && !r3.is_bot()) { tell::ztdiv_zpos(r1, r2, r3); }
         }
         break;
       }
-      case PIROp::ZCDIV: if constexpr(L == PIRLang::FULL) { tell::zcdiv(r1, r2, r3); } break;
-      case PIROp::ZFDIV: if constexpr(L == PIRLang::FULL) { tell::zfdiv(r1, r2, r3); } break;
-      case PIROp::ZEDIV: if constexpr(L == PIRLang::FULL) { tell::zediv(r1, r2, r3); } break;
+      case PIROp::ZCDIV: if constexpr(PL == PIRLang::FULL) { tell::zcdiv(r1, r2, r3); } break;
+      case PIROp::ZFDIV: if constexpr(PL == PIRLang::FULL) { tell::zfdiv(r1, r2, r3); } break;
+      case PIROp::ZEDIV: if constexpr(PL == PIRLang::FULL) { tell::zediv(r1, r2, r3); } break;
       default: assert(false);
     }
   }
@@ -439,10 +439,10 @@ public:
       case PIROp::ZMUL: return ask::zmul(r1, r2, r3);
       case PIROp::ZMIN: return ask::zmin(r1, r2, r3);
       case PIROp::ZMAX: return ask::zmax(r1, r2, r3);
-      case PIROp::ZTDIV: if constexpr(L != PIRLang::NODIV_NOMOD) { return ask::ztdiv(r1, r2, r3); } else { return false; }
-      case PIROp::ZCDIV: if constexpr(L == PIRLang::FULL) { return ask::zcdiv(r1, r2, r3); } else { return false; }
-      case PIROp::ZFDIV: if constexpr(L == PIRLang::FULL) { return ask::zfdiv(r1, r2, r3); } else { return false; }
-      case PIROp::ZEDIV: if constexpr(L == PIRLang::FULL) { return ask::zediv(r1, r2, r3); } else { return false; }
+      case PIROp::ZTDIV: if constexpr(PL != PIRLang::NODIV_NOMOD) { return ask::ztdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZCDIV: if constexpr(PL == PIRLang::FULL) { return ask::zcdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZFDIV: if constexpr(PL == PIRLang::FULL) { return ask::zfdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZEDIV: if constexpr(PL == PIRLang::FULL) { return ask::zediv(r1, r2, r3); } else { return false; }
       default: assert(false); return false;
     }
   }

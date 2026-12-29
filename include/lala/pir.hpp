@@ -21,14 +21,16 @@
 namespace lala {
 
 /** The language of PIR: the operators supported by the bytecodes `X = Y <op> Z`, from the smallest to the largest.
- * The propagators of the integer divisions are large, thus an instantiation of PIR only contains the code of the operators of its language (this matters mostly for GPU kernels).
- *  - `NODIV_NOMOD`: addition, multiplication, minimum, maximum, reified equality and inequality.
+ * The propagators of the multiplication and integer divisions are large, thus an instantiation of PIR only contains the code of the operators of its language (this matters mostly for GPU kernels).
+ *  - `NODIV_NOMOD_NOMUL`: addition, minimum, maximum, reified equality and inequality.
+ *  - `NODIV_NOMOD`: `NODIV_NOMOD_NOMUL` and the multiplication.
  *  - `CP`: `NODIV_NOMOD` and the truncated division `X = Y tdiv Z` where the lower bound of `Z` is non-negative, as usual in constraint programming (`Z = 0` is removed by propagation).
  *  - `FULL`: all operators, without condition on the domains. */
-enum class PIRLang : int { NODIV_NOMOD, CP, FULL };
+enum class PIRLang : int { NODIV_NOMOD_NOMUL, NODIV_NOMOD, CP, FULL };
 
 CUDA inline constexpr const char* name_of_pir_lang(PIRLang lang) {
   switch(lang) {
+    case PIRLang::NODIV_NOMOD_NOMUL: return "nodiv_nomod_nomul";
     case PIRLang::NODIV_NOMOD: return "nodiv_nomod";
     case PIRLang::CP: return "cp";
     case PIRLang::FULL: return "full";
@@ -234,7 +236,8 @@ public:
   /** `true` if the operator `op` belongs to the language of this PIR. */
   CUDA static constexpr bool supports(PIROp op) {
     switch(op) {
-      case PIROp::ZTDIV: return PL != PIRLang::NODIV_NOMOD;
+      case PIROp::ZMUL: return PL >= PIRLang::NODIV_NOMOD;
+      case PIROp::ZTDIV: return PL >= PIRLang::CP;
       case PIROp::ZFDIV:
       case PIROp::ZCDIV:
       case PIROp::ZEDIV: return PL == PIRLang::FULL;
@@ -245,10 +248,14 @@ public:
   /** The smallest language supporting all the bytecodes, given the current domains of the variables.
    * It stays valid when the domains are narrowed. */
   PIRLang smallest_language() const {
-    PIRLang lang = PIRLang::NODIV_NOMOD;
+    PIRLang lang = PIRLang::NODIV_NOMOD_NOMUL;
     for(int i = 0; i < bytecodes->size(); ++i) {
       const bytecode_type& bytecode = (*bytecodes)[i];
       switch(bytecode.op) {
+        case PIROp::ZMUL: {
+          if(lang < PIRLang::NODIV_NOMOD) { lang = PIRLang::NODIV_NOMOD; }
+          break;
+        }
         case PIROp::ZTDIV: {
           basic_universe_type z((*sub)[bytecode.z]);
           if(!(z.lb() >= typename basic_universe_type::value_type{0})) { return PIRLang::FULL; }
@@ -408,7 +415,7 @@ private:
       case PIROp::ZEQ:  tell::zreq(r1, r2, r3); break;
       case PIROp::ZLEQ: tell::zrleq(r1, r2, r3); break;
       case PIROp::ZADD: tell::zadd(r1, r2, r3); break;
-      case PIROp::ZMUL: tell::zmul(r1, r2, r3); break;
+      case PIROp::ZMUL: if constexpr(PL >= PIRLang::NODIV_NOMOD) { tell::zmul(r1, r2, r3); } break;
       case PIROp::ZMIN: tell::zmin(r1, r2, r3); break;
       case PIROp::ZMAX: tell::zmax(r1, r2, r3); break;
       case PIROp::ZTDIV: {
@@ -436,10 +443,10 @@ public:
       case PIROp::ZEQ:  return ask::zreq(r1, r2, r3);
       case PIROp::ZLEQ: return ask::zrleq(r1, r2, r3);
       case PIROp::ZADD: return ask::zadd(r1, r2, r3);
-      case PIROp::ZMUL: return ask::zmul(r1, r2, r3);
+      case PIROp::ZMUL: if constexpr(PL >= PIRLang::NODIV_NOMOD) { return ask::zmul(r1, r2, r3); } else { return false; }
       case PIROp::ZMIN: return ask::zmin(r1, r2, r3);
       case PIROp::ZMAX: return ask::zmax(r1, r2, r3);
-      case PIROp::ZTDIV: if constexpr(PL != PIRLang::NODIV_NOMOD) { return ask::ztdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZTDIV: if constexpr(PL >= PIRLang::CP) { return ask::ztdiv(r1, r2, r3); } else { return false; }
       case PIROp::ZCDIV: if constexpr(PL == PIRLang::FULL) { return ask::zcdiv(r1, r2, r3); } else { return false; }
       case PIROp::ZFDIV: if constexpr(PL == PIRLang::FULL) { return ask::zfdiv(r1, r2, r3); } else { return false; }
       case PIROp::ZEDIV: if constexpr(PL == PIRLang::FULL) { return ask::zediv(r1, r2, r3); } else { return false; }

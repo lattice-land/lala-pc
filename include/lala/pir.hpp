@@ -24,7 +24,7 @@ namespace lala {
  * The propagators of the multiplication and integer divisions are large, thus an instantiation of PIR only contains the code of the operators of its language (this matters mostly for GPU kernels).
  *  - `NODIV_NOMOD_NOMUL`: addition, minimum, maximum, reified equality and inequality.
  *  - `NODIV_NOMOD`: `NODIV_NOMOD_NOMUL` and the multiplication.
- *  - `CP`: `NODIV_NOMOD` and the truncated division `X = Y tdiv Z` where the lower bound of `Z` is non-negative, as usual in constraint programming (`Z = 0` is removed by propagation).
+ *  - `CP`: `NODIV_NOMOD` and the floor division `X = Y fdiv Z` where the lower bound of `Z` is non-negative (`Z = 0` is removed by propagation). The simplifier rewrites the truncated and Euclidean divisions of non-negative numbers, as usual in constraint programming, into a floor division.
  *  - `FULL`: all operators, without condition on the domains. */
 enum class PIRLang : int { NODIV_NOMOD_NOMUL, NODIV_NOMOD, CP, FULL };
 
@@ -237,8 +237,8 @@ public:
   CUDA static constexpr bool supports(PIROp op) {
     switch(op) {
       case PIROp::ZMUL: return PL >= PIRLang::NODIV_NOMOD;
-      case PIROp::ZTDIV: return PL >= PIRLang::CP;
-      case PIROp::ZFDIV:
+      case PIROp::ZFDIV: return PL >= PIRLang::CP;
+      case PIROp::ZTDIV:
       case PIROp::ZCDIV:
       case PIROp::ZEDIV: return PL == PIRLang::FULL;
       default: return true;
@@ -247,7 +247,7 @@ public:
 
   /** The smallest language supporting all the bytecodes, given the current domains of the variables.
    * It stays valid when the domains are narrowed. */
-  PIRLang smallest_language() const {
+  CUDA PIRLang smallest_language() const {
     PIRLang lang = PIRLang::NODIV_NOMOD_NOMUL;
     for(int i = 0; i < bytecodes->size(); ++i) {
       const bytecode_type& bytecode = (*bytecodes)[i];
@@ -256,13 +256,13 @@ public:
           if(lang < PIRLang::NODIV_NOMOD) { lang = PIRLang::NODIV_NOMOD; }
           break;
         }
-        case PIROp::ZTDIV: {
+        case PIROp::ZFDIV: {
           basic_universe_type z((*sub)[bytecode.z]);
           if(!(z.lb() >= typename basic_universe_type::value_type{0})) { return PIRLang::FULL; }
           lang = PIRLang::CP;
           break;
         }
-        case PIROp::ZFDIV:
+        case PIROp::ZTDIV:
         case PIROp::ZCDIV:
         case PIROp::ZEDIV: return PIRLang::FULL;
         default: break;
@@ -273,10 +273,7 @@ public:
 
 private:
   CUDA bool all_supported() const {
-    for(int i = 0; i < bytecodes->size(); ++i) {
-      if(!supports((*bytecodes)[i].op)) { return false; }
-    }
-    return true;
+    return smallest_language() <= PL;
   }
 
   // When activated (`deps.is_shared_copy()`), we avoid copying the propagators and share them with the ones of the root `other`.
@@ -418,16 +415,16 @@ private:
       case PIROp::ZMUL: if constexpr(PL >= PIRLang::NODIV_NOMOD) { tell::zmul(r1, r2, r3); } break;
       case PIROp::ZMIN: tell::zmin(r1, r2, r3); break;
       case PIROp::ZMAX: tell::zmax(r1, r2, r3); break;
-      case PIROp::ZTDIV: {
-        if constexpr(PL == PIRLang::FULL) { tell::ztdiv(r1, r2, r3); }
+      case PIROp::ZFDIV: {
+        if constexpr(PL == PIRLang::FULL) { tell::zfdiv(r1, r2, r3); }
         else if constexpr(PL == PIRLang::CP) {
-          // `ztdiv_zpos` expects non-empty intervals, and removes the non-positive values of `r3`.
-          if(!r1.is_bot() && !r2.is_bot() && !r3.is_bot()) { tell::ztdiv_zpos(r1, r2, r3); }
+          // `zfdiv_zpos` expects non-empty intervals, and removes the non-positive values of `r3`.
+          if(!r1.is_bot() && !r2.is_bot() && !r3.is_bot()) { tell::zfdiv_zpos(r1, r2, r3); }
         }
         break;
       }
+      case PIROp::ZTDIV: if constexpr(PL == PIRLang::FULL) { tell::ztdiv(r1, r2, r3); } break;
       case PIROp::ZCDIV: if constexpr(PL == PIRLang::FULL) { tell::zcdiv(r1, r2, r3); } break;
-      case PIROp::ZFDIV: if constexpr(PL == PIRLang::FULL) { tell::zfdiv(r1, r2, r3); } break;
       case PIROp::ZEDIV: if constexpr(PL == PIRLang::FULL) { tell::zediv(r1, r2, r3); } break;
       default: assert(false);
     }
@@ -446,9 +443,9 @@ public:
       case PIROp::ZMUL: if constexpr(PL >= PIRLang::NODIV_NOMOD) { return ask::zmul(r1, r2, r3); } else { return false; }
       case PIROp::ZMIN: return ask::zmin(r1, r2, r3);
       case PIROp::ZMAX: return ask::zmax(r1, r2, r3);
-      case PIROp::ZTDIV: if constexpr(PL >= PIRLang::CP) { return ask::ztdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZTDIV: if constexpr(PL == PIRLang::FULL) { return ask::ztdiv(r1, r2, r3); } else { return false; }
       case PIROp::ZCDIV: if constexpr(PL == PIRLang::FULL) { return ask::zcdiv(r1, r2, r3); } else { return false; }
-      case PIROp::ZFDIV: if constexpr(PL == PIRLang::FULL) { return ask::zfdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZFDIV: if constexpr(PL >= PIRLang::CP) { return ask::zfdiv(r1, r2, r3); } else { return false; }
       case PIROp::ZEDIV: if constexpr(PL == PIRLang::FULL) { return ask::zediv(r1, r2, r3); } else { return false; }
       default: assert(false); return false;
     }

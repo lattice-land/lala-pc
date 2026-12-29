@@ -20,14 +20,30 @@
 
 namespace lala {
 
-template <class A, class Alloc> class PIR;
+/** The language of PIR: the operators supported by the bytecodes `X = Y <op> Z`, from the smallest to the largest.
+ * The propagators of the integer divisions are large, thus an instantiation of PIR only contains the code of the operators of its language (this matters mostly for GPU kernels).
+ *  - `NODIV_NOMOD`: addition, multiplication, minimum, maximum, reified equality and inequality.
+ *  - `CP`: `NODIV_NOMOD` and the truncated division `X = Y tdiv Z` where the lower bound of `Z` is non-negative, as usual in constraint programming (`Z = 0` is removed by propagation).
+ *  - `FULL`: all operators, without condition on the domains. */
+enum class PIRLang : int { NODIV_NOMOD, CP, FULL };
+
+CUDA inline constexpr const char* name_of_pir_lang(PIRLang lang) {
+  switch(lang) {
+    case PIRLang::NODIV_NOMOD: return "nodiv_nomod";
+    case PIRLang::CP: return "cp";
+    case PIRLang::FULL: return "full";
+  }
+  return "unknown";
+}
+
+template <class A, class Alloc, PIRLang L> class PIR;
 namespace impl {
   template <class>
   struct is_pir_like {
     static constexpr bool value = false;
   };
-  template<class A, class Alloc>
-  struct is_pir_like<PIR<A, Alloc>> {
+  template<class A, class Alloc, PIRLang L>
+  struct is_pir_like<PIR<A, Alloc, L>> {
     static constexpr bool value = true;
   };
 }
@@ -88,8 +104,11 @@ static_assert(sizeof(bytecode_type) == 4 * sizeof(int), "`PIR::load_deduce` load
 /** PIR is an abstract transformer built on top of an abstract domain `A`.
     It is expected that `A` has a projection function `u = project(x)`.
     We also expect a `tell(x, u, has_changed)` function to join the abstract universe `u` in the domain of the variable `x`.
-    An example of abstract domain satisfying these requirements is `VStore<Interval<ZInc>>`. */
-template <class A, class Allocator = typename A::allocator_type>
+    An example of abstract domain satisfying these requirements is `VStore<Interval<ZInc>>`.
+
+    The operators supported are given by the language `L` (see `PIRLang`).
+    A PIR can be copied into a PIR with a smaller language `L2` if `smallest_language() <= L2`: this must be checked by the caller, because the propagators outside of `L2` would be ignored. */
+template <class A, class Allocator = typename A::allocator_type, PIRLang L = PIRLang::FULL>
 class PIR {
 public:
   using sub_type = A;
@@ -97,7 +116,9 @@ public:
   using basic_universe_type = typename universe_type::basic_type;
   using allocator_type = Allocator;
   using sub_allocator_type = typename A::allocator_type;
-  using this_type = PIR<sub_type, allocator_type>;
+  using this_type = PIR<sub_type, allocator_type, L>;
+
+  constexpr static const PIRLang language = L;
 
   template <class Alloc>
   struct snapshot_type
@@ -127,7 +148,7 @@ public:
 
   constexpr static const char* name = "PIR";
 
-  template <class A2, class Alloc2>
+  template <class A2, class Alloc2, PIRLang L2>
   friend class PIR;
 
   using bytecodes_type = battery::vector<bytecode_type, allocator_type>;
@@ -198,7 +219,9 @@ public:
    , ONE(basic_universe_type(1, 1))
    , bytecodes(battery::allocate_root<bytecodes_type, allocator_type>(alloc, *(other.bytecodes), alloc))
    , sort_bytecodes(other.sort_bytecodes)
-  {}
+  {
+    assert(all_supported());
+  }
 
   CUDA PIR(PIR&& other)
     : sub(std::move(other.sub))
@@ -208,11 +231,51 @@ public:
     , sort_bytecodes(other.sort_bytecodes)
   {}
 
+  /** `true` if the operator `op` belongs to the language of this PIR. */
+  CUDA static constexpr bool supports(PIROp op) {
+    switch(op) {
+      case PIROp::ZTDIV: return L != PIRLang::NODIV_NOMOD;
+      case PIROp::ZFDIV:
+      case PIROp::ZCDIV:
+      case PIROp::ZEDIV: return L == PIRLang::FULL;
+      default: return true;
+    }
+  }
+
+  /** The smallest language supporting all the bytecodes, given the current domains of the variables.
+   * It stays valid when the domains are narrowed. */
+  PIRLang smallest_language() const {
+    PIRLang lang = PIRLang::NODIV_NOMOD;
+    for(int i = 0; i < bytecodes->size(); ++i) {
+      const bytecode_type& bytecode = (*bytecodes)[i];
+      switch(bytecode.op) {
+        case PIROp::ZTDIV: {
+          basic_universe_type z((*sub)[bytecode.z]);
+          if(!(z.lb() >= typename basic_universe_type::value_type{0})) { return PIRLang::FULL; }
+          lang = PIRLang::CP;
+          break;
+        }
+        case PIROp::ZFDIV:
+        case PIROp::ZCDIV:
+        case PIROp::ZEDIV: return PIRLang::FULL;
+        default: break;
+      }
+    }
+    return lang;
+  }
+
 private:
+  CUDA bool all_supported() const {
+    for(int i = 0; i < bytecodes->size(); ++i) {
+      if(!supports((*bytecodes)[i].op)) { return false; }
+    }
+    return true;
+  }
+
   // When activated (`deps.is_shared_copy()`), we avoid copying the propagators and share them with the ones of the root `other`.
   // This allows to save up memory and to avoid contention on L2 cache among blocks.
-  template<class A2, class Alloc2, class... Allocators>
-  CUDA static bytecodes_ptr init_bytecodes(const PIR<A2, Alloc2>& other, AbstractDeps<Allocators...>& deps) {
+  template<class A2, class Alloc2, PIRLang L2, class... Allocators>
+  CUDA static bytecodes_ptr init_bytecodes(const PIR<A2, Alloc2, L2>& other, AbstractDeps<Allocators...>& deps) {
     auto alloc = deps.template get_allocator<allocator_type>();
     if constexpr(std::is_same_v<allocator_type, Alloc2>) {
       if(deps.is_shared_copy()) {
@@ -225,14 +288,16 @@ private:
   }
 
 public:
-  template<class A2, class Alloc2, class... Allocators>
-  CUDA PIR(const PIR<A2, Alloc2>& other, AbstractDeps<Allocators...>& deps)
+  template<class A2, class Alloc2, PIRLang L2, class... Allocators>
+  CUDA PIR(const PIR<A2, Alloc2, L2>& other, AbstractDeps<Allocators...>& deps)
    : sub(deps.template clone<A>(other.sub))
    , ZERO(other.ZERO)
    , ONE(other.ONE)
    , bytecodes(init_bytecodes(other, deps))
    , sort_bytecodes(other.sort_bytecodes)
-  {}
+  {
+    assert(all_supported());
+  }
 
   /** Disable the operator-based sort applied after each tell.
    *  Call this before interpreting a pre-ordered TCN to preserve file order. */
@@ -269,6 +334,7 @@ public:
     if(t.bytecodes.size() > 0) {
       bytecodes->reserve(bytecodes->size() + t.bytecodes.size());
       for(int i = 0; i < t.bytecodes.size(); ++i) {
+        assert(supports(t.bytecodes[i].op));
         bytecodes->push_back(t.bytecodes[i]);
         if(t.bytecodes[i].op == PIROp::ZEQ || t.bytecodes[i].op == PIROp::ZLEQ) {
           sub->embed(t.bytecodes[i].x, basic_universe_type(0,1));
@@ -337,6 +403,7 @@ private:
   /** Deduce the constraint `x = y <op> z` by running lala-interval's propagator for `<op>`.
    * The propagators are bidirectional: they narrow all three intervals. */
   CUDA INLINE static void propagate(PIROp op, Itv& r1, Itv& r2, Itv& r3) {
+    assert(supports(op));
     switch(op) {
       case PIROp::ZEQ:  tell::zreq(r1, r2, r3); break;
       case PIROp::ZLEQ: tell::zrleq(r1, r2, r3); break;
@@ -344,10 +411,17 @@ private:
       case PIROp::ZMUL: tell::zmul(r1, r2, r3); break;
       case PIROp::ZMIN: tell::zmin(r1, r2, r3); break;
       case PIROp::ZMAX: tell::zmax(r1, r2, r3); break;
-      case PIROp::ZTDIV: tell::ztdiv(r1, r2, r3); break;
-      case PIROp::ZCDIV: tell::zcdiv(r1, r2, r3); break;
-      case PIROp::ZFDIV: tell::zfdiv(r1, r2, r3); break;
-      case PIROp::ZEDIV: tell::zediv(r1, r2, r3); break;
+      case PIROp::ZTDIV: {
+        if constexpr(L == PIRLang::FULL) { tell::ztdiv(r1, r2, r3); }
+        else if constexpr(L == PIRLang::CP) {
+          // `ztdiv_zpos` expects non-empty intervals, and removes the non-positive values of `r3`.
+          if(!r1.is_bot() && !r2.is_bot() && !r3.is_bot()) { tell::ztdiv_zpos(r1, r2, r3); }
+        }
+        break;
+      }
+      case PIROp::ZCDIV: if constexpr(L == PIRLang::FULL) { tell::zcdiv(r1, r2, r3); } break;
+      case PIROp::ZFDIV: if constexpr(L == PIRLang::FULL) { tell::zfdiv(r1, r2, r3); } break;
+      case PIROp::ZEDIV: if constexpr(L == PIRLang::FULL) { tell::zediv(r1, r2, r3); } break;
       default: assert(false);
     }
   }
@@ -357,6 +431,7 @@ public:
     Itv r1((*sub)[bytecode.x]);
     Itv r2((*sub)[bytecode.y]);
     Itv r3((*sub)[bytecode.z]);
+    assert(supports(bytecode.op));
     switch(bytecode.op) {
       case PIROp::ZEQ:  return ask::zreq(r1, r2, r3);
       case PIROp::ZLEQ: return ask::zrleq(r1, r2, r3);
@@ -364,10 +439,10 @@ public:
       case PIROp::ZMUL: return ask::zmul(r1, r2, r3);
       case PIROp::ZMIN: return ask::zmin(r1, r2, r3);
       case PIROp::ZMAX: return ask::zmax(r1, r2, r3);
-      case PIROp::ZTDIV: return ask::ztdiv(r1, r2, r3);
-      case PIROp::ZCDIV: return ask::zcdiv(r1, r2, r3);
-      case PIROp::ZFDIV: return ask::zfdiv(r1, r2, r3);
-      case PIROp::ZEDIV: return ask::zediv(r1, r2, r3);
+      case PIROp::ZTDIV: if constexpr(L != PIRLang::NODIV_NOMOD) { return ask::ztdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZCDIV: if constexpr(L == PIRLang::FULL) { return ask::zcdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZFDIV: if constexpr(L == PIRLang::FULL) { return ask::zfdiv(r1, r2, r3); } else { return false; }
+      case PIROp::ZEDIV: if constexpr(L == PIRLang::FULL) { return ask::zediv(r1, r2, r3); } else { return false; }
       default: assert(false); return false;
     }
   }

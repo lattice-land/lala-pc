@@ -228,8 +228,8 @@ public:
   template<class A2, class Alloc2, class... Allocators>
   CUDA PIR(const PIR<A2, Alloc2>& other, AbstractDeps<Allocators...>& deps)
    : sub(deps.template clone<A>(other.sub))
-   , ZERO(other.ZERO)
-   , ONE(other.ONE)
+   , ZERO(basic_universe_type(0, 0)) // not copied from `other`, which can have a different universe.
+   , ONE(basic_universe_type(1, 1))
    , bytecodes(init_bytecodes(other, deps))
    , sort_bytecodes(other.sort_bytecodes)
   {}

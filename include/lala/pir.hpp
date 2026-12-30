@@ -372,10 +372,9 @@ public:
     }
   }
 
-  /** Like deduce(bytecode), but reports WHICH operands changed instead of merely whether
-   *  any did: a 3-bit mask, 0b100 = x, 0b010 = y, 0b001 = z. Change-driven propagation
-   *  needs the positions in order to know which variables to re-activate. */
-  CUDA int deduce_mask(bytecode_type bytecode) {
+  /** Propagate the constraint represented by "bytecode".
+   * \return: a 3-bit mask denoting which variable has changed, 0b100 = x, 0b010 = y, 0b001 = z. */
+  CUDA int deduce(bytecode_type bytecode) {
     Itv r1((*sub)[bytecode.x]);
     Itv r2((*sub)[bytecode.y]);
     Itv r3((*sub)[bytecode.z]);
@@ -385,8 +384,6 @@ public:
     mask    |= static_cast<int>(sub->embed(bytecode.z, r3));
     return mask;
   }
-
-  CUDA INLINE bool deduce(bytecode_type bytecode) { return deduce_mask(bytecode) != 0; }
 
   // Functions forwarded to the sub-domain `A`.
 
